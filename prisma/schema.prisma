@@ -1,0 +1,87 @@
+// use prisma-8
+
+capabilities {
+  +postgres18
+  +postgresDriver
+}
+
+enum Role {
+  USER
+  ADMIN
+}
+
+enum OrderStatus {
+  PENDING
+  PAID
+  FULFILLED
+  CANCELLED
+}
+
+model User {
+  id           Int                @id @default(autoincrement())
+  email        String             @unique
+  username     String?
+  name         String?
+  passwordHash String?
+  role         Role               @default(USER)
+  orders       Order[]
+  createdAt    DateTime           @default(now()) @onCreate(now())
+  updatedAt    temporal.UpdatedAt
+}
+
+model Service {
+  id         Int                @id @default(autoincrement())
+  title      String
+  slug       String             @unique
+  summary    String
+  priceCents Int?
+  featured   Boolean            @default(false)
+  inquiries  Inquiry[]
+  createdAt  DateTime           @default(now()) @onCreate(now())
+  updatedAt  temporal.UpdatedAt
+}
+
+model Product {
+  id          Int                @id @default(autoincrement())
+  title       String
+  slug        String             @unique
+  description String
+  priceCents  Int
+  stock       Int                @default(0)
+  active      Boolean            @default(true)
+  orderItems  OrderItem[]
+  createdAt   DateTime           @default(now()) @onCreate(now())
+  updatedAt   temporal.UpdatedAt
+}
+
+model Order {
+  id         Int                @id @default(autoincrement())
+  userId     Int?
+  user       User?              @relation(fields: [userId], references: [id], onDelete: SetNull)
+  email      String
+  status     OrderStatus        @default(PENDING)
+  totalCents Int
+  items      OrderItem[]
+  createdAt  DateTime           @default(now()) @onCreate(now())
+  updatedAt  temporal.UpdatedAt
+}
+
+model OrderItem {
+  id         Int     @id @default(autoincrement())
+  orderId    Int
+  order      Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId  Int
+  product    Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+  quantity   Int
+  priceCents Int
+}
+
+model Inquiry {
+  id        Int      @id @default(autoincrement())
+  name      String
+  email     String
+  message   String
+  serviceId Int?
+  service   Service? @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+  createdAt DateTime @default(now()) @onCreate(now())
+}

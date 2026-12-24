@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { Pool } from "pg";
+import { Pool, PoolClient } from "pg";
+import { requireAdmin } from "@/lib/auth";
 
 type RouteContext = { params: Promise<{ id: string }> };
 const globalForPg = globalThis as unknown as { pgPool?: Pool };
@@ -21,7 +22,9 @@ function parseId(rawId: string): number | null {
   return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
-export async function GET(_req: Request, context: RouteContext) {
+export async function GET(request: Request, context: RouteContext) {
+  const authorized = await requireAdmin(request);
+  if (authorized instanceof NextResponse) return authorized;
   try {
     const id = parseId((await context.params).id);
     if (!id) return NextResponse.json({ error: "Invalid order id" }, { status: 400 });
@@ -37,11 +40,14 @@ export async function GET(_req: Request, context: RouteContext) {
     );
     return NextResponse.json({ order, items: itemsRes.rows });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Failed to fetch order" }, { status: 500 });
+    console.error("Failed to fetch order:", err);
+    return NextResponse.json({ error: "Failed to fetch order" }, { status: 500 });
   }
 }
 
 export async function PATCH(request: Request, context: RouteContext) {
+  const authorized = await requireAdmin(request);
+  if (authorized instanceof NextResponse) return authorized;
   let client;
   try {
     const id = parseId((await context.params).id);
@@ -91,7 +97,55 @@ export async function PATCH(request: Request, context: RouteContext) {
     if (client) {
       try { await client.query("ROLLBACK"); } catch {}
     }
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Failed to update order" }, { status: 500 });
+    console.error("Failed to update order:", err);
+    return NextResponse.json({ error: "Failed to update order" }, { status: 500 });
+  } finally {
+    client?.release();
+  }
+}
+
+export async function DELETE(request: Request, context: RouteContext) {
+  const authorized = await requireAdmin(request);
+  if (authorized instanceof NextResponse) return authorized;
+  let client: PoolClient | undefined;
+  try {
+    const id = parseId((await context.params).id);
+    if (!id) return NextResponse.json({ error: "Invalid order id" }, { status: 400 });
+
+    client = await getPool().connect();
+    await client.query("BEGIN");
+    const currentRes = await client.query(
+      'SELECT "id", "status" FROM "Order" WHERE "id" = $1 FOR UPDATE',
+      [id]
+    );
+    const current = currentRes.rows[0] as { id: number; status: string } | undefined;
+    if (!current) {
+      await client.query("ROLLBACK");
+      return NextResponse.json({ error: "Order not found" }, { status: 404 });
+    }
+
+    if (current.status !== "CANCELLED") {
+      const itemsRes = await client.query(
+        'SELECT "productId", "quantity" FROM "OrderItem" WHERE "orderId" = $1',
+        [id]
+      );
+      for (const item of itemsRes.rows as Array<{ productId: number; quantity: number }>) {
+        await client.query(
+          'UPDATE "Product" SET "stock" = "stock" + $1, "updatedAt" = NOW() WHERE "id" = $2',
+          [item.quantity, item.productId]
+        );
+      }
+    }
+
+    await client.query('DELETE FROM "Order" WHERE "id" = $1', [id]);
+    await client.query("COMMIT");
+    return NextResponse.json({ deleted: true, id });
+  } catch (err) {
+    if (client) {
+      try { await client.query("ROLLBACK"); } catch {}
+    }
+    console.error("Failed to delete order:", err);
+    return NextResponse.json({ error: "Failed to delete order" }, { status: 500 });
   } finally {
     client?.release();
   }

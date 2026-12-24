@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { db } from "../../../prisma/db";
+import { requireAdmin } from "@/lib/auth";
 
 function toSlug(input: string): string {
   return input
@@ -14,12 +15,14 @@ export async function GET() {
     const services = await db.orm.public.Service.all();
     return NextResponse.json({ services });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Database query failed";
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error("Failed to fetch services:", err);
+    return NextResponse.json({ error: "Failed to fetch services" }, { status: 500 });
   }
 }
 
 export async function POST(request: Request) {
+  const authorized = await requireAdmin(request);
+  if (authorized instanceof NextResponse) return authorized;
   try {
     const body = await request.json().catch(() => null);
     if (!body || typeof body !== "object") {
@@ -73,7 +76,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ service: created }, { status: 201 });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to create service";
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error("Failed to create service:", err);
+    return NextResponse.json({ error: "Failed to create service" }, { status: 500 });
   }
 }

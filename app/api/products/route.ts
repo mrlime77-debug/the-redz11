@@ -1,6 +1,7 @@
 ﻿import { NextResponse } from "next/server";
 import { Pool } from "pg";
 import { db } from "@/prisma/db";
+import { requireAdmin } from "@/lib/auth";
 
 const globalForPg = globalThis as unknown as { pgPool?: Pool };
 
@@ -22,11 +23,14 @@ export async function GET() {
     const products = await db.orm.public.Product.all();
     return NextResponse.json({ products });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Failed to fetch products" }, { status: 500 });
+    console.error("Failed to fetch products:", err);
+    return NextResponse.json({ error: "Failed to fetch products" }, { status: 500 });
   }
 }
 
 export async function POST(request: Request) {
+  const authorized = await requireAdmin(request);
+  if (authorized instanceof NextResponse) return authorized;
   try {
     let body: unknown;
     try { body = await request.json(); } catch { return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 }); }
@@ -56,6 +60,7 @@ export async function POST(request: Request) {
     );
     return NextResponse.json({ product: res.rows[0] }, { status: 201 });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Failed to create product" }, { status: 500 });
+    console.error("Failed to create product:", err);
+    return NextResponse.json({ error: "Failed to create product" }, { status: 500 });
   }
 }

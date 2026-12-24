@@ -1,6 +1,7 @@
 ﻿import { NextResponse } from "next/server";
 import { Pool } from "pg";
 import { db } from "@/prisma/db";
+import { requireAdmin } from "@/lib/auth";
 
 type RouteContext = { params: Promise<{ id: string }> };
 const globalForPg = globalThis as unknown as { pgPool?: Pool };
@@ -32,11 +33,14 @@ export async function GET(_req: Request, context: RouteContext) {
     if (!service) return NextResponse.json({ error: "Service not found" }, { status: 404 });
     return NextResponse.json({ service });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Failed to fetch service" }, { status: 500 });
+    console.error("Failed to fetch service:", err);
+    return NextResponse.json({ error: "Failed to fetch service" }, { status: 500 });
   }
 }
 
 export async function PATCH(request: Request, context: RouteContext) {
+  const authorized = await requireAdmin(request);
+  if (authorized instanceof NextResponse) return authorized;
   try {
     const id = parseId((await context.params).id);
     if (!id) return NextResponse.json({ error: "Invalid service id" }, { status: 400 });
@@ -81,11 +85,14 @@ export async function PATCH(request: Request, context: RouteContext) {
     if (!res.rows[0]) return NextResponse.json({ error: "Service not found" }, { status: 404 });
     return NextResponse.json({ service: res.rows[0] });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Failed to update service" }, { status: 500 });
+    console.error("Failed to update service:", err);
+    return NextResponse.json({ error: "Failed to update service" }, { status: 500 });
   }
 }
 
-export async function DELETE(_req: Request, context: RouteContext) {
+export async function DELETE(request: Request, context: RouteContext) {
+  const authorized = await requireAdmin(request);
+  if (authorized instanceof NextResponse) return authorized;
   try {
     const id = parseId((await context.params).id);
     if (!id) return NextResponse.json({ error: "Invalid service id" }, { status: 400 });
@@ -95,6 +102,7 @@ export async function DELETE(_req: Request, context: RouteContext) {
     if (res.rowCount === 0) return NextResponse.json({ error: "Service not found" }, { status: 404 });
     return NextResponse.json({ deleted: true, id });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Failed to delete service" }, { status: 500 });
+    console.error("Failed to delete service:", err);
+    return NextResponse.json({ error: "Failed to delete service" }, { status: 500 });
   }
 }

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { Pool } from "pg";
 import { db } from "@/prisma/db";
+import { requireAdmin } from "@/lib/auth";
 
 const globalForPg = globalThis as unknown as { pgPool?: Pool };
 
@@ -15,12 +16,15 @@ function getPool(): Pool {
 
 type OrderInputItem = { productId: number; quantity: number };
 
-export async function GET() {
+export async function GET(request: Request) {
+  const authorized = await requireAdmin(request);
+  if (authorized instanceof NextResponse) return authorized;
   try {
     const orders = await db.orm.public.Order.all();
     return NextResponse.json({ orders });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Failed to fetch orders" }, { status: 500 });
+    console.error("Failed to fetch orders:", err);
+    return NextResponse.json({ error: "Failed to fetch orders" }, { status: 500 });
   }
 }
 
@@ -110,7 +114,8 @@ export async function POST(request: Request) {
     if (client) {
       try { await client.query("ROLLBACK"); } catch {}
     }
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Failed to create order" }, { status: 500 });
+    console.error("Failed to create order:", err);
+    return NextResponse.json({ error: "Failed to create order" }, { status: 500 });
   } finally {
     client?.release();
   }

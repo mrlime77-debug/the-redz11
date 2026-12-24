@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { randomBytes, scrypt } from "node:crypto";
 import { promisify } from "node:util";
 import { Pool } from "pg";
+import { requireAdmin } from "@/lib/auth";
 
 const globalForPg = globalThis as unknown as { pgPool?: Pool };
 const scryptAsync = promisify(scrypt);
@@ -21,21 +22,23 @@ async function hashPassword(password: string): Promise<string> {
   return `scrypt$${salt}$${derivedKey.toString("hex")}`;
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+  const authorized = await requireAdmin(request);
+  if (authorized instanceof NextResponse) return authorized;
   try {
     const result = await getPool().query(
       'SELECT "id", "email", "username", "name", "role", "createdAt", "updatedAt" FROM "User" ORDER BY "id" ASC'
     );
     return NextResponse.json({ users: result.rows });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to fetch users" },
-      { status: 500 }
-    );
+    console.error("Failed to fetch users:", err);
+    return NextResponse.json({ error: "Failed to fetch users" }, { status: 500 });
   }
 }
 
 export async function POST(request: Request) {
+  const authorized = await requireAdmin(request);
+  if (authorized instanceof NextResponse) return authorized;
   try {
     let body: unknown;
     try {
@@ -92,9 +95,7 @@ export async function POST(request: Request) {
     if (code === "23505") {
       return NextResponse.json({ error: "A user with this email already exists" }, { status: 409 });
     }
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to create user" },
-      { status: 500 }
-    );
+    console.error("Failed to create user:", err);
+    return NextResponse.json({ error: "Failed to create user" }, { status: 500 });
   }
 }

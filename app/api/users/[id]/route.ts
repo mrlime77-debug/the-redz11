@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { randomBytes, scrypt } from "node:crypto";
 import { promisify } from "node:util";
 import { Pool } from "pg";
+import { requireSelfOrAdmin } from "@/lib/auth";
 
 type RouteContext = { params: Promise<{ id: string }> };
 const globalForPg = globalThis as unknown as { pgPool?: Pool };
@@ -31,11 +32,12 @@ async function hashPassword(password: string): Promise<string> {
 const PUBLIC_COLUMNS =
   '"id", "email", "username", "name", "role", "createdAt", "updatedAt"';
 
-export async function GET(_req: Request, context: RouteContext) {
+export async function GET(request: Request, context: RouteContext) {
+  const id = parseId((await context.params).id);
+  if (!id) return NextResponse.json({ error: "Invalid user id" }, { status: 400 });
+  const authorized = await requireSelfOrAdmin(request, id);
+  if (authorized instanceof NextResponse) return authorized;
   try {
-    const id = parseId((await context.params).id);
-    if (!id) return NextResponse.json({ error: "Invalid user id" }, { status: 400 });
-
     const result = await getPool().query(
       `SELECT ${PUBLIC_COLUMNS} FROM "User" WHERE "id" = $1`,
       [id]
@@ -45,18 +47,17 @@ export async function GET(_req: Request, context: RouteContext) {
     }
     return NextResponse.json({ user: result.rows[0] });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to fetch user" },
-      { status: 500 }
-    );
+    console.error("Failed to fetch user:", err);
+    return NextResponse.json({ error: "Failed to fetch user" }, { status: 500 });
   }
 }
 
 export async function PATCH(request: Request, context: RouteContext) {
+  const id = parseId((await context.params).id);
+  if (!id) return NextResponse.json({ error: "Invalid user id" }, { status: 400 });
+  const authorized = await requireSelfOrAdmin(request, id);
+  if (authorized instanceof NextResponse) return authorized;
   try {
-    const id = parseId((await context.params).id);
-    if (!id) return NextResponse.json({ error: "Invalid user id" }, { status: 400 });
-
     let body: unknown;
     try {
       body = await request.json();
@@ -144,18 +145,17 @@ export async function PATCH(request: Request, context: RouteContext) {
     if (code === "23505") {
       return NextResponse.json({ error: "A user with this email already exists" }, { status: 409 });
     }
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to update user" },
-      { status: 500 }
-    );
+    console.error("Failed to update user:", err);
+    return NextResponse.json({ error: "Failed to update user" }, { status: 500 });
   }
 }
 
-export async function DELETE(_req: Request, context: RouteContext) {
+export async function DELETE(request: Request, context: RouteContext) {
+  const id = parseId((await context.params).id);
+  if (!id) return NextResponse.json({ error: "Invalid user id" }, { status: 400 });
+  const authorized = await requireSelfOrAdmin(request, id);
+  if (authorized instanceof NextResponse) return authorized;
   try {
-    const id = parseId((await context.params).id);
-    if (!id) return NextResponse.json({ error: "Invalid user id" }, { status: 400 });
-
     const result = await getPool().query(
       'DELETE FROM "User" WHERE "id" = $1 RETURNING "id"',
       [id]
@@ -165,9 +165,7 @@ export async function DELETE(_req: Request, context: RouteContext) {
     }
     return NextResponse.json({ deleted: true, id });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to delete user" },
-      { status: 500 }
-    );
+    console.error("Failed to delete user:", err);
+    return NextResponse.json({ error: "Failed to delete user" }, { status: 500 });
   }
 }

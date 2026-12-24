@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { Pool } from "pg";
 import { db } from "@/prisma/db";
+import { requireAdmin } from "@/lib/auth";
 
 const globalForPg = globalThis as unknown as { pgPool?: Pool };
 
@@ -13,12 +14,15 @@ function getPool(): Pool {
   return globalForPg.pgPool;
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+  const authorized = await requireAdmin(request);
+  if (authorized instanceof NextResponse) return authorized;
   try {
     const inquiries = await db.orm.public.Inquiry.all();
     return NextResponse.json({ inquiries });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Failed to fetch inquiries" }, { status: 500 });
+    console.error("Failed to fetch inquiries:", err);
+    return NextResponse.json({ error: "Failed to fetch inquiries" }, { status: 500 });
   }
 }
 
@@ -55,6 +59,7 @@ export async function POST(request: Request) {
     );
     return NextResponse.json({ inquiry: res.rows[0] }, { status: 201 });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Failed to create inquiry" }, { status: 500 });
+    console.error("Failed to create inquiry:", err);
+    return NextResponse.json({ error: "Failed to create inquiry" }, { status: 500 });
   }
 }

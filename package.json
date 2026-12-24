@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "contract:emit": "prisma contract emit"
+    "contract:emit": "prisma contract emit",
+    "seed:admin": "node scripts/seed-admin.ts"
   },
   "dependencies": {
     "@prisma/orm-family-sql": "^8.0.1",

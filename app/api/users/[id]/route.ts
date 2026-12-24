@@ -1,13 +1,10 @@
 import { NextResponse } from "next/server";
-import { randomBytes, scrypt } from "node:crypto";
-import { promisify } from "node:util";
 import { Pool } from "pg";
 import { requireSelfOrAdmin } from "@/lib/auth";
+import { hashPassword } from "@/lib/password";
 
 type RouteContext = { params: Promise<{ id: string }> };
 const globalForPg = globalThis as unknown as { pgPool?: Pool };
-const scryptAsync = promisify(scrypt);
-
 function getPool(): Pool {
   if (!globalForPg.pgPool) {
     const connectionString = process.env["DATABASE_URL"];
@@ -21,12 +18,6 @@ function parseId(rawId: string): number | null {
   if (!/^\d+$/.test(rawId)) return null;
   const id = Number(rawId);
   return Number.isSafeInteger(id) && id > 0 ? id : null;
-}
-
-async function hashPassword(password: string): Promise<string> {
-  const salt = randomBytes(16).toString("hex");
-  const derivedKey = await scryptAsync(password, salt, 64) as Buffer;
-  return `scrypt$${salt}$${derivedKey.toString("hex")}`;
 }
 
 const PUBLIC_COLUMNS =
@@ -122,7 +113,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       if (typeof raw.password !== "string" || raw.password.length < 8) {
         return NextResponse.json({ error: "password must be at least 8 characters" }, { status: 400 });
       }
-      updates.push({ column: "passwordHash", value: await hashPassword(raw.password) });
+      updates.push({ column: "passwordHash", value: hashPassword(raw.password) });
     }
 
     if (updates.length === 0) {

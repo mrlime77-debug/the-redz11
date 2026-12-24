@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import { scryptSync, timingSafeEqual } from "node:crypto";
 import { Pool } from "pg";
 import { createSessionCookie } from "@/lib/auth";
+import { verifyPassword } from "@/lib/password";
 
 const globalForPg = globalThis as unknown as { pgPool?: Pool };
 
@@ -12,19 +12,6 @@ function getPool(): Pool {
     globalForPg.pgPool = new Pool({ connectionString });
   }
   return globalForPg.pgPool;
-}
-
-function verifyPassword(password: string, stored: string | null): boolean {
-  if (!stored) return false;
-  const parts = stored.split("$");
-  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
-  try {
-    const derived = scryptSync(password, parts[1], 64);
-    const expected = Buffer.from(parts[2], "hex");
-    return expected.length === derived.length && timingSafeEqual(expected, derived);
-  } catch {
-    return false;
-  }
 }
 
 export async function POST(request: Request) {

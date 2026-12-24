@@ -1,12 +1,9 @@
 import { NextResponse } from "next/server";
-import { randomBytes, scrypt } from "node:crypto";
-import { promisify } from "node:util";
 import { Pool } from "pg";
 import { requireAdmin } from "@/lib/auth";
+import { hashPassword } from "@/lib/password";
 
 const globalForPg = globalThis as unknown as { pgPool?: Pool };
-const scryptAsync = promisify(scrypt);
-
 function getPool(): Pool {
   if (!globalForPg.pgPool) {
     const connectionString = process.env["DATABASE_URL"];
@@ -14,12 +11,6 @@ function getPool(): Pool {
     globalForPg.pgPool = new Pool({ connectionString });
   }
   return globalForPg.pgPool;
-}
-
-async function hashPassword(password: string): Promise<string> {
-  const salt = randomBytes(16).toString("hex");
-  const derivedKey = await scryptAsync(password, salt, 64) as Buffer;
-  return `scrypt$${salt}$${derivedKey.toString("hex")}`;
 }
 
 export async function GET(request: Request) {
@@ -84,7 +75,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "A user with this email already exists" }, { status: 409 });
     }
 
-    const passwordHash = await hashPassword(raw.password);
+    const passwordHash = hashPassword(raw.password);
     const result = await getPool().query(
       'INSERT INTO "User" ("email", "username", "name", "passwordHash", "role", "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $5, NOW(), NOW()) RETURNING "id", "email", "username", "name", "role", "createdAt", "updatedAt"',
       [email, username, name, passwordHash, role]

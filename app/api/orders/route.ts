@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { Pool } from "pg";
+import { createSecurePool } from "@/lib/db";
 import { db } from "@/prisma/db";
 import { requireAdmin } from "@/lib/auth";
+import { z } from "zod";
+import { getClientIp, parseJsonStrict, rateLimit, validateOrigin } from "@/lib/security";
 
 const globalForPg = globalThis as unknown as { pgPool?: Pool };
 
@@ -9,7 +12,7 @@ function getPool(): Pool {
   if (!globalForPg.pgPool) {
     const connectionString = process.env["DATABASE_URL"];
     if (!connectionString) throw new Error("DATABASE_URL is not configured");
-    globalForPg.pgPool = new Pool({ connectionString });
+    globalForPg.pgPool = createSecurePool(connectionString);
   }
   return globalForPg.pgPool;
 }
@@ -30,41 +33,24 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   let client;
+  const originError = validateOrigin(request);
+  if (originError) return originError;
+  const ipLimit = rateLimit(`order-create:ip:${getClientIp(request)}`, 10, 15 * 60 * 1000);
+  if (ipLimit) return ipLimit;
   try {
-    let body: unknown;
-    try { body = await request.json(); } catch { return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 }); }
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
-      return NextResponse.json({ error: "Request body must be a JSON object" }, { status: 400 });
-    }
-    const raw = body as Record<string, unknown>;
-    const email = typeof raw.email === "string" ? raw.email.trim().toLowerCase() : "";
-    if (!email || !email.includes("@")) return NextResponse.json({ error: "valid email is required" }, { status: 400 });
-
-    let userId: number | null = null;
-    if ("userId" in raw && raw.userId !== null && raw.userId !== undefined) {
-      if (typeof raw.userId !== "number" || !Number.isInteger(raw.userId) || raw.userId <= 0) {
-        return NextResponse.json({ error: "userId must be a positive integer" }, { status: 400 });
-      }
-      userId = raw.userId;
-    }
-
-    if (!Array.isArray(raw.items) || raw.items.length === 0) {
-      return NextResponse.json({ error: "items must be a non-empty array" }, { status: 400 });
-    }
-    const items: OrderInputItem[] = [];
-    for (const entry of raw.items) {
-      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-        return NextResponse.json({ error: "each item must be an object" }, { status: 400 });
-      }
-      const item = entry as Record<string, unknown>;
-      if (typeof item.productId !== "number" || !Number.isInteger(item.productId) || item.productId <= 0) {
-        return NextResponse.json({ error: "item.productId must be a positive integer" }, { status: 400 });
-      }
-      if (typeof item.quantity !== "number" || !Number.isInteger(item.quantity) || item.quantity <= 0) {
-        return NextResponse.json({ error: "item.quantity must be a positive integer" }, { status: 400 });
-      }
-      items.push({ productId: item.productId, quantity: item.quantity });
-    }
+    const parsed = await parseJsonStrict(request, z.object({
+      email: z.string().trim().email("valid email is required"),
+      userId: z.number().int().positive().nullable().optional(),
+      items: z.array(z.object({
+        productId: z.number().int().positive(),
+        quantity: z.number().int().positive(),
+      }).strict()).min(1, "items must be a non-empty array"),
+    }).strict());
+    if ("response" in parsed) return parsed.response;
+    const raw = parsed.data;
+    const email = raw.email.toLowerCase();
+    const userId = raw.userId ?? null;
+    const items: OrderInputItem[] = raw.items;
 
     client = await getPool().connect();
     await client.query("BEGIN");

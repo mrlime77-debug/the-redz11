@@ -1,17 +1,18 @@
 import { NextResponse } from "next/server";
 import { Pool, PoolClient } from "pg";
-import { requireAdmin } from "@/lib/auth";
+import { createSecurePool } from "@/lib/db";
+import { getSessionUser } from "@/lib/auth";
+import { z } from "zod";
+import { parseJsonStrict, validateOrigin } from "@/lib/security";
 
 type RouteContext = { params: Promise<{ id: string }> };
 const globalForPg = globalThis as unknown as { pgPool?: Pool };
-
-const ALLOWED_STATUSES = new Set(["PENDING", "PAID", "FULFILLED", "CANCELLED"]);
 
 function getPool(): Pool {
   if (!globalForPg.pgPool) {
     const connectionString = process.env["DATABASE_URL"];
     if (!connectionString) throw new Error("DATABASE_URL is not configured");
-    globalForPg.pgPool = new Pool({ connectionString });
+    globalForPg.pgPool = createSecurePool(connectionString);
   }
   return globalForPg.pgPool;
 }
@@ -23,8 +24,6 @@ function parseId(rawId: string): number | null {
 }
 
 export async function GET(request: Request, context: RouteContext) {
-  const authorized = await requireAdmin(request);
-  if (authorized instanceof NextResponse) return authorized;
   try {
     const id = parseId((await context.params).id);
     if (!id) return NextResponse.json({ error: "Invalid order id" }, { status: 400 });
@@ -33,6 +32,11 @@ export async function GET(request: Request, context: RouteContext) {
     const orderRes = await pool.query('SELECT * FROM "Order" WHERE "id" = $1', [id]);
     const order = orderRes.rows[0];
     if (!order) return NextResponse.json({ error: "Order not found" }, { status: 404 });
+    const sessionUser = await getSessionUser(request);
+    if (!sessionUser) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    if (sessionUser.role !== "ADMIN" && order.userId !== sessionUser.id) {
+      return NextResponse.json({ error: "Access denied" }, { status: 403 });
+    }
 
     const itemsRes = await pool.query(
       'SELECT "id", "orderId", "productId", "quantity", "priceCents" FROM "OrderItem" WHERE "orderId" = $1 ORDER BY "id" ASC',
@@ -46,32 +50,39 @@ export async function GET(request: Request, context: RouteContext) {
 }
 
 export async function PATCH(request: Request, context: RouteContext) {
-  const authorized = await requireAdmin(request);
-  if (authorized instanceof NextResponse) return authorized;
+  const originError = validateOrigin(request);
+  if (originError) return originError;
   let client;
   try {
     const id = parseId((await context.params).id);
     if (!id) return NextResponse.json({ error: "Invalid order id" }, { status: 400 });
-
-    let body: unknown;
-    try { body = await request.json(); } catch { return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 }); }
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
-      return NextResponse.json({ error: "Request body must be a JSON object" }, { status: 400 });
-    }
-    const raw = body as Record<string, unknown>;
-    const status = typeof raw.status === "string" ? raw.status.trim().toUpperCase() : "";
-    if (!ALLOWED_STATUSES.has(status)) {
-      return NextResponse.json({ error: "status must be one of PENDING, PAID, FULFILLED, CANCELLED" }, { status: 400 });
-    }
+    const parsed = await parseJsonStrict(request, z.object({
+      status: z.enum(["PENDING", "PAID", "FULFILLED", "CANCELLED"]),
+    }).strict());
+    if ("response" in parsed) return parsed.response;
+    const status = parsed.data.status;
 
     client = await getPool().connect();
     await client.query("BEGIN");
 
     const currentRes = await client.query('SELECT * FROM "Order" WHERE "id" = $1 FOR UPDATE', [id]);
-    const current = currentRes.rows[0] as { id: number; status: string } | undefined;
+    const current = currentRes.rows[0] as { id: number; status: string; userId: number | null } | undefined;
     if (!current) {
       await client.query("ROLLBACK");
       return NextResponse.json({ error: "Order not found" }, { status: 404 });
+    }
+    const sessionUser = await getSessionUser(request);
+    if (!sessionUser) {
+      await client.query("ROLLBACK");
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    if (sessionUser.role !== "ADMIN" && current.userId !== sessionUser.id) {
+      await client.query("ROLLBACK");
+      return NextResponse.json({ error: "Access denied" }, { status: 403 });
+    }
+    if (sessionUser.role !== "ADMIN" && status !== "CANCELLED") {
+      await client.query("ROLLBACK");
+      return NextResponse.json({ error: "Users may only cancel their own orders" }, { status: 403 });
     }
 
     if (current.status !== status) {
@@ -105,23 +116,29 @@ export async function PATCH(request: Request, context: RouteContext) {
 }
 
 export async function DELETE(request: Request, context: RouteContext) {
-  const authorized = await requireAdmin(request);
-  if (authorized instanceof NextResponse) return authorized;
+  const originError = validateOrigin(request);
+  if (originError) return originError;
   let client: PoolClient | undefined;
   try {
     const id = parseId((await context.params).id);
     if (!id) return NextResponse.json({ error: "Invalid order id" }, { status: 400 });
+    const sessionUser = await getSessionUser(request);
+    if (!sessionUser) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
 
     client = await getPool().connect();
     await client.query("BEGIN");
     const currentRes = await client.query(
-      'SELECT "id", "status" FROM "Order" WHERE "id" = $1 FOR UPDATE',
+      'SELECT "id", "status", "userId" FROM "Order" WHERE "id" = $1 FOR UPDATE',
       [id]
     );
-    const current = currentRes.rows[0] as { id: number; status: string } | undefined;
+    const current = currentRes.rows[0] as { id: number; status: string; userId: number | null } | undefined;
     if (!current) {
       await client.query("ROLLBACK");
       return NextResponse.json({ error: "Order not found" }, { status: 404 });
+    }
+    if (sessionUser.role !== "ADMIN" && current.userId !== sessionUser.id) {
+      await client.query("ROLLBACK");
+      return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
 
     if (current.status !== "CANCELLED") {

@@ -1,7 +1,10 @@
 ﻿import { NextResponse } from "next/server";
 import { Pool } from "pg";
+import { createSecurePool } from "@/lib/db";
 import { db } from "@/prisma/db";
 import { requireAdmin } from "@/lib/auth";
+import { z } from "zod";
+import { parseJsonStrict, validateOrigin } from "@/lib/security";
 
 type RouteContext = { params: Promise<{ id: string }> };
 const globalForPg = globalThis as unknown as { pgPool?: Pool };
@@ -10,7 +13,7 @@ function getPool(): Pool {
   if (!globalForPg.pgPool) {
     const connectionString = process.env["DATABASE_URL"];
     if (!connectionString) throw new Error("DATABASE_URL is not configured");
-    globalForPg.pgPool = new Pool({ connectionString });
+    globalForPg.pgPool = createSecurePool(connectionString);
   }
   return globalForPg.pgPool;
 }
@@ -41,16 +44,23 @@ export async function GET(_req: Request, context: RouteContext) {
 export async function PATCH(request: Request, context: RouteContext) {
   const authorized = await requireAdmin(request);
   if (authorized instanceof NextResponse) return authorized;
+  const originError = validateOrigin(request);
+  if (originError) return originError;
   try {
     const id = parseId((await context.params).id);
     if (!id) return NextResponse.json({ error: "Invalid service id" }, { status: 400 });
-    let body: unknown;
-    try { body = await request.json(); } catch { return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 }); }
-    if (!body || typeof body !== "object" || Array.isArray(body)) return NextResponse.json({ error: "Request body must be a JSON object" }, { status: 400 });
+    const parsed = await parseJsonStrict(request, z.object({
+      title: z.string().trim().min(1).optional(),
+      summary: z.string().trim().min(1).optional(),
+      slug: z.string().trim().optional(),
+      priceCents: z.number().int().nonnegative().nullable().optional(),
+      featured: z.boolean().optional(),
+    }).strict());
+    if ("response" in parsed) return parsed.response;
     const existingAll = await db.orm.public.Service.all();
     const current = existingAll.find((s) => s.id === id);
     if (!current) return NextResponse.json({ error: "Service not found" }, { status: 404 });
-    const raw = body as Record<string, unknown>;
+    const raw = parsed.data;
     const updates: Record<string, string | number | boolean | null> = {};
     if ("title" in raw) {
       if (typeof raw.title !== "string" || !raw.title.trim()) return NextResponse.json({ error: "title must be a non-empty string" }, { status: 400 });
@@ -93,6 +103,8 @@ export async function PATCH(request: Request, context: RouteContext) {
 export async function DELETE(request: Request, context: RouteContext) {
   const authorized = await requireAdmin(request);
   if (authorized instanceof NextResponse) return authorized;
+  const originError = validateOrigin(request);
+  if (originError) return originError;
   try {
     const id = parseId((await context.params).id);
     if (!id) return NextResponse.json({ error: "Invalid service id" }, { status: 400 });

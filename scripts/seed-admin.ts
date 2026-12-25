@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { randomBytes, scryptSync } from "node:crypto";
 import { Pool } from "pg";
+import { createSecurePool } from "../lib/db";
 
 function fail(message: string): never {
   console.error(`Admin bootstrap failed: ${message}`);
@@ -34,7 +35,7 @@ const salt = randomBytes(16).toString("hex");
 const derivedKey = scryptSync(password, salt, 64);
 const passwordHash = `scrypt$${salt}$${derivedKey.toString("hex")}`;
 
-const pool = new Pool({ connectionString });
+const pool = createSecurePool(connectionString);
 
 try {
   const result = await pool.query(

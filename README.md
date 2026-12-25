@@ -34,3 +34,20 @@ You can check out [the Next.js GitHub repository](https://github.com/vercel/next
 The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
 
 Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+
+## Backend Security and PostgreSQL
+
+Set `AUTH_SESSION_SECRET` to a random value of at least 32 characters before starting the app.
+The API uses HttpOnly signed sessions and a 24-hour default idle window.
+
+For production, create a least-privilege PostgreSQL role instead of using the database owner:
+
+```sql
+CREATE ROLE the_redz11_app LOGIN PASSWORD 'replace-with-a-strong-secret';
+GRANT CONNECT ON DATABASE the_redz11 TO the_redz11_app;
+GRANT USAGE ON SCHEMA public TO the_redz11_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+  "User", "Service", "Product", "Order", "OrderItem", "Inquiry"
+TO the_redz11_app;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO the_redz11_app;
+```

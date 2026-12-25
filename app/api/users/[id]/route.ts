@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { Pool } from "pg";
+import { createSecurePool } from "@/lib/db";
 import { requireSelfOrAdmin } from "@/lib/auth";
 import { hashPassword } from "@/lib/password";
+import { z } from "zod";
+import { getClientIp, parseJsonStrict, validateOrigin } from "@/lib/security";
 
 type RouteContext = { params: Promise<{ id: string }> };
 const globalForPg = globalThis as unknown as { pgPool?: Pool };
@@ -9,7 +12,7 @@ function getPool(): Pool {
   if (!globalForPg.pgPool) {
     const connectionString = process.env["DATABASE_URL"];
     if (!connectionString) throw new Error("DATABASE_URL is not configured");
-    globalForPg.pgPool = new Pool({ connectionString });
+    globalForPg.pgPool = createSecurePool(connectionString);
   }
   return globalForPg.pgPool;
 }
@@ -48,16 +51,17 @@ export async function PATCH(request: Request, context: RouteContext) {
   if (!id) return NextResponse.json({ error: "Invalid user id" }, { status: 400 });
   const authorized = await requireSelfOrAdmin(request, id);
   if (authorized instanceof NextResponse) return authorized;
+  const originError = validateOrigin(request);
+  if (originError) return originError;
   try {
-    let body: unknown;
-    try {
-      body = await request.json();
-    } catch {
-      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-    }
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
-      return NextResponse.json({ error: "Request body must be a JSON object" }, { status: 400 });
-    }
+    const parsed = await parseJsonStrict(request, z.object({
+      email: z.string().trim().email().optional(),
+      username: z.string().trim().min(1).nullable().optional(),
+      name: z.string().trim().min(1).nullable().optional(),
+      role: z.enum(["USER", "ADMIN"]).optional(),
+      password: z.string().min(8).optional(),
+    }).strict());
+    if ("response" in parsed) return parsed.response;
 
     const existing = await getPool().query(
       `SELECT ${PUBLIC_COLUMNS} FROM "User" WHERE "id" = $1`,
@@ -67,7 +71,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       return NextResponse.json({ error: "User not found" }, { status: 404 });
     }
 
-    const raw = body as Record<string, unknown>;
+    const raw = parsed.data;
     const updates: Array<{ column: string; value: string | null }> = [];
 
     if ("email" in raw) {
@@ -100,12 +104,9 @@ export async function PATCH(request: Request, context: RouteContext) {
       updates.push({ column: "name", value: raw.name === null ? null : (raw.name as string).trim() });
     }
     if ("role" in raw) {
-      if (typeof raw.role !== "string") {
-        return NextResponse.json({ error: "role must be a string" }, { status: 400 });
-      }
-      const role = raw.role.trim().toUpperCase();
-      if (role !== "USER" && role !== "ADMIN") {
-        return NextResponse.json({ error: "role must be one of USER, ADMIN" }, { status: 400 });
+      const role = raw.role!;
+      if (authorized.role !== "ADMIN") {
+        return NextResponse.json({ error: "Only administrators can change roles" }, { status: 403 });
       }
       updates.push({ column: "role", value: role });
     }
@@ -113,7 +114,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       if (typeof raw.password !== "string" || raw.password.length < 8) {
         return NextResponse.json({ error: "password must be at least 8 characters" }, { status: 400 });
       }
-      updates.push({ column: "passwordHash", value: hashPassword(raw.password) });
+      updates.push({ column: "passwordHash", value: hashPassword(raw.password!) });
     }
 
     if (updates.length === 0) {
@@ -129,6 +130,13 @@ export async function PATCH(request: Request, context: RouteContext) {
     );
     if (!result.rows[0]) {
       return NextResponse.json({ error: "User not found" }, { status: 404 });
+    }
+    if (raw.password !== undefined || raw.role !== undefined) {
+      await getPool().query(
+        'UPDATE "User" SET "sessionVersion" = "sessionVersion" + 1 WHERE "id" = $1',
+        [id]
+      );
+      console.info("role_changed", raw.role !== undefined ? { userId: id, ip: getClientIp(request) } : { userId: id, ip: getClientIp(request), passwordChanged: true });
     }
     return NextResponse.json({ user: result.rows[0] });
   } catch (err) {
@@ -146,6 +154,8 @@ export async function DELETE(request: Request, context: RouteContext) {
   if (!id) return NextResponse.json({ error: "Invalid user id" }, { status: 400 });
   const authorized = await requireSelfOrAdmin(request, id);
   if (authorized instanceof NextResponse) return authorized;
+  const originError = validateOrigin(request);
+  if (originError) return originError;
   try {
     const result = await getPool().query(
       'DELETE FROM "User" WHERE "id" = $1 RETURNING "id"',

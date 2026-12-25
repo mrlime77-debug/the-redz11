@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { db } from "../../../prisma/db";
 import { requireAdmin } from "@/lib/auth";
+import { z } from "zod";
+import { parseJsonStrict, validateOrigin } from "@/lib/security";
 
 function toSlug(input: string): string {
   return input
@@ -23,16 +25,21 @@ export async function GET() {
 export async function POST(request: Request) {
   const authorized = await requireAdmin(request);
   if (authorized instanceof NextResponse) return authorized;
+  const originError = validateOrigin(request);
+  if (originError) return originError;
   try {
-    const body = await request.json().catch(() => null);
-    if (!body || typeof body !== "object") {
-      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-    }
-
-    const raw = body as Record<string, unknown>;
-    const title = typeof raw.title === "string" ? raw.title.trim() : "";
-    const summary = typeof raw.summary === "string" ? raw.summary.trim() : "";
-    const slugInput = typeof raw.slug === "string" && raw.slug.trim() ? raw.slug : title;
+    const parsed = await parseJsonStrict(request, z.object({
+      title: z.string().trim().min(1),
+      summary: z.string().trim().min(1),
+      slug: z.string().trim().optional(),
+      priceCents: z.number().int().nonnegative().nullable(),
+      featured: z.boolean().optional(),
+    }).strict());
+    if ("response" in parsed) return parsed.response;
+    const raw = parsed.data;
+    const title = raw.title;
+    const summary = raw.summary;
+    const slugInput = raw.slug ?? title;
     const slug = toSlug(slugInput);
 
     if (!title) {
@@ -45,18 +52,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "summary is required" }, { status: 400 });
     }
 
-    const priceCents =
-      typeof raw.priceCents === "number" && Number.isInteger(raw.priceCents) && raw.priceCents >= 0
-        ? raw.priceCents
-        : null;
-    if (priceCents === null) {
-      return NextResponse.json(
-        { error: "priceCents must be a non-negative integer" },
-        { status: 400 }
-      );
-    }
-
-    const featured = typeof raw.featured === "boolean" ? raw.featured : false;
+    const priceCents = raw.priceCents;
+    const featured = raw.featured ?? false;
 
     const existing = await db.orm.public.Service.all();
     if (existing.some((s) => s.slug === slug)) {

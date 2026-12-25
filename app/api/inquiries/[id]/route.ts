@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { Pool } from "pg";
+import { createSecurePool } from "@/lib/db";
 import { db } from "@/prisma/db";
 import { requireAdmin } from "@/lib/auth";
+import { validateOrigin } from "@/lib/security";
 
 type RouteContext = { params: Promise<{ id: string }> };
 const globalForPg = globalThis as unknown as { pgPool?: Pool };
@@ -10,7 +12,7 @@ function getPool(): Pool {
   if (!globalForPg.pgPool) {
     const connectionString = process.env["DATABASE_URL"];
     if (!connectionString) throw new Error("DATABASE_URL is not configured");
-    globalForPg.pgPool = new Pool({ connectionString });
+    globalForPg.pgPool = createSecurePool(connectionString);
   }
   return globalForPg.pgPool;
 }
@@ -39,6 +41,8 @@ export async function GET(request: Request, context: RouteContext) {
 export async function DELETE(request: Request, context: RouteContext) {
   const authorized = await requireAdmin(request);
   if (authorized instanceof NextResponse) return authorized;
+  const originError = validateOrigin(request);
+  if (originError) return originError;
   try {
     const id = parseId((await context.params).id);
     if (!id) return NextResponse.json({ error: "Invalid inquiry id" }, { status: 400 });

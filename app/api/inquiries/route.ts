@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { Pool } from "pg";
+import { createSecurePool } from "@/lib/db";
 import { db } from "@/prisma/db";
 import { requireAdmin } from "@/lib/auth";
+import { z } from "zod";
+import { getClientIp, parseJsonStrict, rateLimit, validateOrigin } from "@/lib/security";
 
 const globalForPg = globalThis as unknown as { pgPool?: Pool };
 
@@ -9,7 +12,7 @@ function getPool(): Pool {
   if (!globalForPg.pgPool) {
     const connectionString = process.env["DATABASE_URL"];
     if (!connectionString) throw new Error("DATABASE_URL is not configured");
-    globalForPg.pgPool = new Pool({ connectionString });
+    globalForPg.pgPool = createSecurePool(connectionString);
   }
   return globalForPg.pgPool;
 }
@@ -27,30 +30,28 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const originError = validateOrigin(request);
+  if (originError) return originError;
+  const ipLimit = rateLimit(`inquiry-create:ip:${getClientIp(request)}`, 5, 15 * 60 * 1000);
+  if (ipLimit) return ipLimit;
   try {
-    let body: unknown;
-    try { body = await request.json(); } catch { return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 }); }
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
-      return NextResponse.json({ error: "Request body must be a JSON object" }, { status: 400 });
-    }
-    const raw = body as Record<string, unknown>;
-    const name = typeof raw.name === "string" ? raw.name.trim() : "";
-    const email = typeof raw.email === "string" ? raw.email.trim().toLowerCase() : "";
-    const message = typeof raw.message === "string" ? raw.message.trim() : "";
-    if (!name) return NextResponse.json({ error: "name is required" }, { status: 400 });
-    if (!email || !email.includes("@")) return NextResponse.json({ error: "valid email is required" }, { status: 400 });
-    if (!message) return NextResponse.json({ error: "message is required" }, { status: 400 });
-
-    let serviceId: number | null = null;
-    if ("serviceId" in raw && raw.serviceId !== null && raw.serviceId !== undefined) {
-      if (typeof raw.serviceId !== "number" || !Number.isInteger(raw.serviceId) || raw.serviceId <= 0) {
-        return NextResponse.json({ error: "serviceId must be a positive integer" }, { status: 400 });
-      }
+    const parsed = await parseJsonStrict(request, z.object({
+      name: z.string().trim().min(1),
+      email: z.string().trim().email("valid email is required"),
+      message: z.string().trim().min(1),
+      serviceId: z.number().int().positive().nullable().optional(),
+    }).strict());
+    if ("response" in parsed) return parsed.response;
+    const raw = parsed.data;
+    const name = raw.name;
+    const email = raw.email.toLowerCase();
+    const message = raw.message;
+    let serviceId = raw.serviceId ?? null;
+    if (serviceId !== null) {
       const services = await db.orm.public.Service.all();
-      if (!services.some((s) => s.id === raw.serviceId)) {
+      if (!services.some((s) => s.id === serviceId)) {
         return NextResponse.json({ error: "Referenced service not found" }, { status: 404 });
       }
-      serviceId = raw.serviceId;
     }
 
     const res = await getPool().query(
